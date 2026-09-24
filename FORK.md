@@ -1,0 +1,110 @@
+# Why this fork exists
+
+**Orbital-Winit** is a fork of [iced-rs/winit](https://github.com/iced-rs/winit)
+(itself upstream `rust-windowing/winit`'s counterpart for iced), forked from rev
+`05b8ff17` ("Define `handleUrl` method outside `NSApplicationDelegate`",
+2025-09-15) — the exact revision Orbital's root `Cargo.toml` pinned from
+`github.com/iced-rs/winit.git` before this fork existed. Commit `7b3d60be` in
+[Orbital](https://forgejo.sakul-flee.de/SakulFlee/Orbital) repointed the
+dependency here (HTTPS because cargo's libssh cannot authenticate unattended;
+the repo is public, so anonymous HTTPS works in dev and CI alike).
+
+Orbital needs mouse, joystick, and gamepad events on Android and iOS. Upstream
+neither routes them (Android funnels every `MotionEvent` into touch events —
+`// TODO mouse events` is still present in `src/platform_impl/android/mod.rs`
+on upstream's active `v0.30.x` branch as of 2026-09-24 — and iOS turns every
+touch, including the indirect-pointer events mice and trackpads deliver, into
+`WindowEvent::Touch`) nor reports `KeyEvent::text` on Android. Those raw
+events cannot be reconstructed engine-side, so the gaps are closed here.
+
+This file exists so we don't forget *why* the fork happened and what to check
+before going back.
+
+## The complete delta
+
+The entire fork is `git log base-05b8ff1..main` — three commits, and it should
+stay that small.
+
+### `af2218c9` — Android: route mouse, joystick, and gamepad input events
+
+Upstream funneled every `MotionEvent` into touch events (`// TODO mouse
+events`), leaked gamepad keys into the keyboard queue as `Key::Unidentified`,
+and never filled `KeyEvent::text`. The fork:
+
+- routes motion events by device kind: mouse pointers →
+  `CursorMoved`/`CursorEntered`/`CursorLeft`/`MouseInput`/`MouseWheel`,
+  joystick reports → `DeviceEvent::Motion` with SDL-style axis codes (sticks
+  and triggers, Y axes negated so +Y is up); touch/stylus pointers keep the
+  legacy touch path;
+- flows relative `DeviceEvent::MouseMotion` only while the primary button is
+  held — drag-to-look works, hover stays free for the UI;
+- reports `KEYCODE_BUTTON_*` and `DPAD_*` as `DeviceEvent::Button` with
+  SDL-style codes instead of `Key::Unidentified`;
+- fills `KeyEvent::text` from the `KeyCharacterMap` lookup already performed
+  for `logical_key` (dead-key combining included);
+- gives `listen_device_events` a real `DeviceEvents` cell (default
+  `WhenFocused`, like the desktop backends) and gates delivery on it plus
+  focus.
+
+### `13ed4eaa` — iOS: route pointer touches as mouse events
+
+Upstream funnelled every touch into `WindowEvent::Touch`, so a connected
+pointer could only ever act as a finger. The fork partitions
+indirect-pointer touches out of the touch path and reports them through the
+mouse vocabulary:
+
+- `CursorMoved` on press, so a tap without a preceding move still carries its
+  click position for UI hit-testing;
+- `MouseInput` press/release for the primary button, with a release
+  synthesised when UIKit cancels the gesture;
+- relative `DeviceEvent::MouseMotion` only while the button is held —
+  drag-to-look works, hover stays free for the UI.
+
+Direct touches and Apple Pencil keep the legacy touch path.
+**Known scope cut:** hover position and scroll-wheel deltas are not delivered
+to plain UIKit views, so `CursorEntered`/`CursorLeft` and `MouseWheel`
+deliberately remain absent (future work if UIKit gains the API).
+
+### `8badc682` — CI
+
+`.forgejo/workflows/check.yml` (host + Android + iOS `cargo check`) shadows
+upstream's `.github/workflows` on Forgejo.
+
+## Rules for changes in this fork
+
+- **Dumb routing only.** This fork reports platform events; it must never grow
+  engine/game semantics (input mappings, camera logic, UI behavior). All
+  translation into actions lives in Orbital (`Crates/orbital_input`,
+  `Crates/orbital_app`).
+- Keep the delta rebases-clean: every fork commit should be a routing fix or
+  feature that could plausibly be contributed upstream.
+
+## Branches
+
+- `main` — the living fork. Orbital pins it by SHA (`rev = "13ed4eaa…"` in
+  Orbital's `Cargo.toml`).
+- `base-05b8ff1` — pristine anchor at upstream rev `05b8ff17`. Diff every fork
+  change against it: `git diff base-05b8ff1..main`.
+- (`orbital-input` was deleted remotely after `main` took over.)
+
+## How to un-fork
+
+Re-checked against upstream `v0.30.x` on 2026-09-24 (our base is that
+branch's tip minus one CI-only commit, `2e288202 "Disable outdated CI
+stuff"`):
+
+- [ ] Android: upstream routes mouse events (TODO still open)
+- [ ] Android: joystick/gamepad device events + button codes surfaced
+- [ ] Android: `KeyEvent::text` filled
+- [ ] iOS: indirect-pointer touches produce mouse events (or an equivalent
+      upstream API exists); decide hover/wheel scope
+- [ ] Refresh the check:
+      `git fetch https://github.com/iced-rs/winit.git v0.30.x && git log base-05b8ff1..FETCH_HEAD`
+
+When the boxes tick: rebase the fork's commits onto the upstream tip (they
+should shrink to nothing or trivial conflicts), repoint Orbital's `winit` git
+dependency back to `github.com/iced-rs/winit.git`, delete this fork. The
+alternative path is contributing the two commits as PRs upstream and un-forking
+once merged.
+
+*Last reviewed: 2026-09-24.*
