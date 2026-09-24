@@ -15,7 +15,9 @@ use objc2_ui_kit::{
 use super::app_state::{self, EventWrapper};
 use super::window::WinitUIWindow;
 use crate::dpi::PhysicalPosition;
-use crate::event::{ElementState, Event, Force, KeyEvent, Touch, TouchPhase, WindowEvent};
+use crate::event::{
+    DeviceEvent, ElementState, Event, Force, KeyEvent, MouseButton, Touch, TouchPhase, WindowEvent,
+};
 use crate::keyboard::{Key, KeyCode, KeyLocation, NamedKey, NativeKeyCode, PhysicalKey};
 use crate::platform_impl::platform::DEVICE_ID;
 use crate::platform_impl::KeyEventExtra;
@@ -31,6 +33,11 @@ pub struct WinitViewState {
     rotation_last_delta: Cell<CGFloat>,
     pinch_last_delta: Cell<CGFloat>,
     pan_last_delta: Cell<CGPoint>,
+
+    /// Whether the pointer's (mouse/trackpad) primary button is held.
+    pointer_down: Cell<bool>,
+    /// Last reported physical pointer position, for relative-motion deltas.
+    pointer_last_position: Cell<Option<PhysicalPosition<f64>>>,
 }
 
 declare_class!(
@@ -368,6 +375,8 @@ impl WinitView {
             rotation_last_delta: Cell::new(0.0),
             pinch_last_delta: Cell::new(0.0),
             pan_last_delta: Cell::new(CGPoint { x: 0.0, y: 0.0 }),
+            pointer_down: Cell::new(false),
+            pointer_last_position: Cell::new(None),
         });
         let this: Retained<Self> = unsafe { msg_send_id![super(this), initWithFrame: frame] };
 
@@ -475,10 +484,19 @@ impl WinitView {
     }
 
     fn handle_touches(&self, touches: &NSSet<UITouch>) {
+        // Indirect-pointer touches (iPad trackpad/mouse) are mouse input,
+        // not touch: partition them out to the cursor/button path and
+        // keep direct touches and Pencil on the legacy touch path.
+        let (pointer_touches, direct_touches): (Vec<&UITouch>, Vec<&UITouch>) =
+            touches.into_iter().partition(|touch| touch.r#type() == UITouchType::IndirectPointer);
+        if !pointer_touches.is_empty() {
+            self.handle_pointer_touches(&pointer_touches);
+        }
+
         let window = self.window().unwrap();
         let mut touch_events = Vec::new();
         let os_supports_force = app_state::os_capabilities().force_touch;
-        for touch in touches {
+        for touch in direct_touches {
             let logical_location = touch.locationInView(None);
             let touch_type = touch.r#type();
             let force = if os_supports_force {
@@ -538,6 +556,97 @@ impl WinitView {
         }
         let mtm = MainThreadMarker::new().unwrap();
         app_state::handle_nonuser_events(mtm, touch_events);
+    }
+
+    /// Route indirect-pointer (mouse/trackpad) touches as cursor and
+    /// button events. Like the Android backend's routing: a tap without
+    /// prior movement still reports its click position (CursorMoved on
+    /// press) for UI hit-testing, and relative device motion only flows
+    /// while the primary button is held so hover stays free for the UI.
+    fn handle_pointer_touches(&self, touches: &[&UITouch]) {
+        let window = self.window().unwrap();
+        let window_id = RootWindowId(window.id());
+        let mtm = MainThreadMarker::new().unwrap();
+        let scale = self.contentScaleFactor() as f64;
+        let mut events = Vec::new();
+
+        for touch in touches {
+            let logical = touch.locationInView(None);
+            let position = PhysicalPosition::from_logical::<(f64, f64), f64>(
+                (logical.x as _, logical.y as _),
+                scale,
+            );
+
+            match touch.phase() {
+                UITouchPhase::Began => {
+                    self.ivars().pointer_down.set(true);
+                    self.ivars().pointer_last_position.set(Some(position));
+                    // Keep the cursor position current even for taps that
+                    // arrive without a preceding hover move; UI
+                    // hit-testing needs the click point.
+                    events.push(EventWrapper::StaticEvent(Event::WindowEvent {
+                        window_id,
+                        event: WindowEvent::CursorMoved { device_id: DEVICE_ID, position },
+                    }));
+                    events.push(EventWrapper::StaticEvent(Event::WindowEvent {
+                        window_id,
+                        event: WindowEvent::MouseInput {
+                            device_id: DEVICE_ID,
+                            state: ElementState::Pressed,
+                            button: MouseButton::Left,
+                        },
+                    }));
+                },
+                UITouchPhase::Moved => {
+                    events.push(EventWrapper::StaticEvent(Event::WindowEvent {
+                        window_id,
+                        event: WindowEvent::CursorMoved { device_id: DEVICE_ID, position },
+                    }));
+                    let delta = match self.ivars().pointer_last_position.get() {
+                        Some(previous) => (position.x - previous.x, position.y - previous.y),
+                        None => (0.0, 0.0),
+                    };
+                    self.ivars().pointer_last_position.set(Some(position));
+                    if delta != (0.0, 0.0) && self.ivars().pointer_down.get() {
+                        events.push(EventWrapper::StaticEvent(Event::DeviceEvent {
+                            device_id: DEVICE_ID,
+                            event: DeviceEvent::MouseMotion { delta },
+                        }));
+                    }
+                },
+                UITouchPhase::Ended => {
+                    self.ivars().pointer_down.set(false);
+                    events.push(EventWrapper::StaticEvent(Event::WindowEvent {
+                        window_id,
+                        event: WindowEvent::MouseInput {
+                            device_id: DEVICE_ID,
+                            state: ElementState::Released,
+                            button: MouseButton::Left,
+                        },
+                    }));
+                },
+                UITouchPhase::Cancelled => {
+                    // A cancelled gesture must not leave the UI with a
+                    // stuck primary button.
+                    if self.ivars().pointer_down.replace(false) {
+                        events.push(EventWrapper::StaticEvent(Event::WindowEvent {
+                            window_id,
+                            event: WindowEvent::MouseInput {
+                                device_id: DEVICE_ID,
+                                state: ElementState::Released,
+                                button: MouseButton::Left,
+                            },
+                        }));
+                    }
+                    self.ivars().pointer_last_position.set(None);
+                },
+                _ => {}, // 2 is UITouchPhase::Stationary and is not expected here
+            }
+        }
+
+        if !events.is_empty() {
+            app_state::handle_nonuser_events(mtm, events);
+        }
     }
 
     fn handle_insert_text(&self, text: &NSString) {
