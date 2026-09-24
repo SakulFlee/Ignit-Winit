@@ -606,3 +606,37 @@ pub fn to_location(keycode: Keycode) -> KeyLocation {
         _ => KeyLocation::Standard,
     }
 }
+
+/// Map Android gamepad and d-pad keycodes to SDL-style gamepad button
+/// codes, used as the device-event ABI carried by
+/// [`crate::event::DeviceEvent::Button`].
+///
+/// `KEYCODE_BUTTON_X`/`KEYCODE_BUTTON_Y` follow the Xbox face-button
+/// layout: X is the left face button (West), Y the top face button
+/// (North). `None` when the keycode is not a gamepad control.
+pub fn gamepad_abi_button(keycode: Keycode) -> Option<u32> {
+    use Keycode::*;
+
+    Some(match keycode {
+        ButtonA => 0,
+        ButtonB => 1,
+        ButtonY => 2,
+        ButtonX => 3,
+        ButtonC => 4,
+        ButtonZ => 5,
+        ButtonL1 => 6,
+        ButtonL2 => 7,
+        ButtonR1 => 8,
+        ButtonR2 => 9,
+        ButtonSelect => 10,
+        ButtonStart => 11,
+        ButtonMode => 12,
+        ButtonThumbl => 13,
+        ButtonThumbr => 14,
+        DpadUp => 15,
+        DpadDown => 16,
+        DpadLeft => 17,
+        DpadRight => 18,
+        _ => return None,
+    })
+}
