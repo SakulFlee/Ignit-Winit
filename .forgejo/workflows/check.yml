@@ -1,0 +1,15 @@
+name: Check
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    container:
+      image: forgejo.sakul-flee.de/sakulflee/orbital-ci-build-image:latest
+    steps:
+      - uses: https://code.forgejo.org/actions/checkout@v6
+      - run: cargo check
+      - name: Mobile target checks
+        run: |
+          rustup target add aarch64-linux-android aarch64-apple-ios
+          cargo check --lib --target aarch64-linux-android --features android-native-activity
+          cargo check --lib --target aarch64-apple-ios
