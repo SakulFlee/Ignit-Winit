@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
+use android_activity::input::{
+    Axis, InputEvent, KeyAction, KeyMapChar, Keycode, MotionAction, ToolType,
+};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
@@ -143,6 +145,7 @@ pub struct EventLoop<T: 'static> {
     cause: StartCause,
     ignore_volume_keys: bool,
     combining_accent: Option<char>,
+    last_mouse_pos: Option<PhysicalPosition<f64>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -176,6 +179,7 @@ impl<T: 'static> EventLoop<T> {
                     app: android_app.clone(),
                     control_flow: Cell::new(ControlFlow::default()),
                     exit: Cell::new(false),
+                    device_events: Cell::new(DeviceEvents::WhenFocused),
                     redraw_requester: RedrawRequester::new(
                         &redraw_flag,
                         android_app.create_waker(),
@@ -192,6 +196,7 @@ impl<T: 'static> EventLoop<T> {
             cause: StartCause::Init,
             ignore_volume_keys: attributes.ignore_volume_keys,
             combining_accent: None,
+            last_mouse_pos: None,
         })
     }
 
@@ -362,6 +367,17 @@ impl<T: 'static> EventLoop<T> {
         self.pending_redraw = pending_redraw;
     }
 
+    /// Whether device events should be delivered right now, honouring the
+    /// app's [`DeviceEvents`] policy (the desktop backends default to
+    /// `WhenFocused`).
+    fn device_events_allowed(&self) -> bool {
+        match self.window_target.p.device_events.get() {
+            DeviceEvents::Never => false,
+            DeviceEvents::Always => true,
+            DeviceEvents::WhenFocused => HAS_FOCUS.load(Ordering::Relaxed),
+        }
+    }
+
     fn handle_input_event<F>(
         &mut self,
         android_app: &AndroidApp,
@@ -377,6 +393,245 @@ impl<T: 'static> EventLoop<T> {
                 let window_id = window::WindowId(WindowId);
                 let device_id = event::DeviceId(DeviceId(motion_event.device_id()));
 
+                // Route motion events by device kind instead of funnelling
+                // everything into touch: joystick reports become
+                // `DeviceEvent::Motion` axis updates, mouse pointers become
+                // cursor/button/wheel events, and touch or stylus pointers
+                // fall through to the legacy touch path below.
+                //
+                // Joystick/mouse are matched through source masks
+                // (`SOURCE_CLASS_JOYSTICK` = 0x10, `SOURCE_GAMEPAD` =
+                // 0x400, `SOURCE_MOUSE` = 0x2000) because `Source` is a
+                // flat enum and combined values fall through to
+                // `__Unknown`.
+                let action = motion_event.action();
+                let source = u32::from(motion_event.source());
+                let is_joystick = source & 0x10 != 0 || source & 0x400 != 0;
+                let pointer = motion_event.pointer_at_index(motion_event.pointer_index());
+                let is_mouse = source & 0x2000 != 0
+                    || pointer.tool_type() == ToolType::Mouse
+                    || matches!(
+                        action,
+                        MotionAction::HoverMove
+                            | MotionAction::HoverEnter
+                            | MotionAction::HoverExit
+                            | MotionAction::Scroll
+                            | MotionAction::ButtonPress
+                            | MotionAction::ButtonRelease
+                    );
+
+                if is_joystick {
+                    // Stick and trigger state as absolute deflection with
+                    // device-event ABI axis codes: 0/1 left stick X/Y, 2/3
+                    // right stick X/Y, 4/5 left/right trigger. Android's Y
+                    // axes grow downward, so those are negated to report
+                    // +Y up. Every report repeats all axes; unchanged
+                    // repeats are harmless.
+                    if action == MotionAction::Move && self.device_events_allowed() {
+                        let axes = [
+                            (0, pointer.axis_value(Axis::X)),
+                            (1, -pointer.axis_value(Axis::Y)),
+                            (2, pointer.axis_value(Axis::Z)),
+                            (3, -pointer.axis_value(Axis::Rz)),
+                            (4, pointer.axis_value(Axis::Ltrigger)),
+                            (5, pointer.axis_value(Axis::Rtrigger)),
+                        ];
+                        for (axis, value) in axes {
+                            callback(
+                                event::Event::DeviceEvent {
+                                    device_id,
+                                    event: event::DeviceEvent::Motion {
+                                        axis,
+                                        value: f64::from(value),
+                                    },
+                                },
+                                self.window_target(),
+                            );
+                        }
+                    }
+                    return InputStatus::Handled;
+                }
+
+                if is_mouse {
+                    let position = PhysicalPosition { x: pointer.x() as _, y: pointer.y() as _ };
+                    match action {
+                        MotionAction::Down | MotionAction::Up => {
+                            if action == MotionAction::Down {
+                                // Anchor relative motion at gesture start.
+                                self.last_mouse_pos = Some(position);
+                                // Keep the cursor position current even for
+                                // taps that arrive without a preceding hover
+                                // move; UI hit-testing needs the click point.
+                                callback(
+                                    event::Event::WindowEvent {
+                                        window_id,
+                                        event: event::WindowEvent::CursorMoved {
+                                            device_id,
+                                            position,
+                                        },
+                                    },
+                                    self.window_target(),
+                                );
+                            }
+                            // Android synthesises DOWN/UP for the primary
+                            // button; other buttons arrive through
+                            // ButtonPress/ButtonRelease below.
+                            let buttons = motion_event.button_state();
+                            if buttons.primary() || buttons.0 == 0 {
+                                let state = if action == MotionAction::Down {
+                                    event::ElementState::Pressed
+                                } else {
+                                    event::ElementState::Released
+                                };
+                                callback(
+                                    event::Event::WindowEvent {
+                                        window_id,
+                                        event: event::WindowEvent::MouseInput {
+                                            device_id,
+                                            state,
+                                            button: event::MouseButton::Left,
+                                        },
+                                    },
+                                    self.window_target(),
+                                );
+                            }
+                        },
+                        MotionAction::ButtonPress | MotionAction::ButtonRelease => {
+                            // Non-primary buttons report here; a primary
+                            // button also arrives as DOWN/UP, so it is
+                            // skipped to avoid delivering the click twice.
+                            let buttons = motion_event.button_state();
+                            let button = if buttons.secondary() {
+                                Some(event::MouseButton::Right)
+                            } else if buttons.teriary() {
+                                Some(event::MouseButton::Middle)
+                            } else if buttons.back() {
+                                Some(event::MouseButton::Back)
+                            } else if buttons.forward() {
+                                Some(event::MouseButton::Forward)
+                            } else {
+                                None
+                            };
+                            if let Some(button) = button {
+                                let state = if action == MotionAction::ButtonPress {
+                                    event::ElementState::Pressed
+                                } else {
+                                    event::ElementState::Released
+                                };
+                                callback(
+                                    event::Event::WindowEvent {
+                                        window_id,
+                                        event: event::WindowEvent::MouseInput {
+                                            device_id,
+                                            state,
+                                            button,
+                                        },
+                                    },
+                                    self.window_target(),
+                                );
+                            }
+                        },
+                        MotionAction::Move => {
+                            callback(
+                                event::Event::WindowEvent {
+                                    window_id,
+                                    event: event::WindowEvent::CursorMoved { device_id, position },
+                                },
+                                self.window_target(),
+                            );
+                            let delta = match self.last_mouse_pos {
+                                Some(previous) => {
+                                    (position.x - previous.x, position.y - previous.y)
+                                },
+                                None => (0.0, 0.0),
+                            };
+                            self.last_mouse_pos = Some(position);
+                            // Relative motion only while the primary button
+                            // is held: drag-to-look for cameras, hover stays
+                            // available to the UI.
+                            if delta != (0.0, 0.0)
+                                && motion_event.button_state().primary()
+                                && self.device_events_allowed()
+                            {
+                                callback(
+                                    event::Event::DeviceEvent {
+                                        device_id,
+                                        event: event::DeviceEvent::MouseMotion { delta },
+                                    },
+                                    self.window_target(),
+                                );
+                            }
+                        },
+                        MotionAction::HoverMove => {
+                            callback(
+                                event::Event::WindowEvent {
+                                    window_id,
+                                    event: event::WindowEvent::CursorMoved { device_id, position },
+                                },
+                                self.window_target(),
+                            );
+                            self.last_mouse_pos = Some(position);
+                        },
+                        MotionAction::HoverEnter => {
+                            callback(
+                                event::Event::WindowEvent {
+                                    window_id,
+                                    event: event::WindowEvent::CursorEntered { device_id },
+                                },
+                                self.window_target(),
+                            );
+                            self.last_mouse_pos = Some(position);
+                        },
+                        MotionAction::HoverExit => {
+                            callback(
+                                event::Event::WindowEvent {
+                                    window_id,
+                                    event: event::WindowEvent::CursorLeft { device_id },
+                                },
+                                self.window_target(),
+                            );
+                            self.last_mouse_pos = None;
+                        },
+                        MotionAction::Scroll => {
+                            let delta = event::MouseScrollDelta::LineDelta(
+                                pointer.axis_value(Axis::Hscroll),
+                                pointer.axis_value(Axis::Vscroll),
+                            );
+                            callback(
+                                event::Event::WindowEvent {
+                                    window_id,
+                                    event: event::WindowEvent::MouseWheel {
+                                        device_id,
+                                        delta,
+                                        phase: event::TouchPhase::Moved,
+                                    },
+                                },
+                                self.window_target(),
+                            );
+                        },
+                        MotionAction::Cancel => {
+                            // A cancelled gesture must not leave the UI with
+                            // a stuck primary button.
+                            if motion_event.button_state().primary() {
+                                callback(
+                                    event::Event::WindowEvent {
+                                        window_id,
+                                        event: event::WindowEvent::MouseInput {
+                                            device_id,
+                                            state: event::ElementState::Released,
+                                            button: event::MouseButton::Left,
+                                        },
+                                    },
+                                    self.window_target(),
+                                );
+                            }
+                            self.last_mouse_pos = None;
+                        },
+                        _ => {},
+                    }
+                    return InputStatus::Handled;
+                }
+
                 let phase = match motion_event.action() {
                     MotionAction::Down | MotionAction::PointerDown => {
                         Some(event::TouchPhase::Started)
@@ -384,9 +639,7 @@ impl<T: 'static> EventLoop<T> {
                     MotionAction::Up | MotionAction::PointerUp => Some(event::TouchPhase::Ended),
                     MotionAction::Move => Some(event::TouchPhase::Moved),
                     MotionAction::Cancel => Some(event::TouchPhase::Cancelled),
-                    _ => {
-                        None // TODO mouse events
-                    },
+                    _ => None, // `Outside` and unknown actions
                 };
                 if let Some(phase) = phase {
                     let pointers: Box<dyn Iterator<Item = android_activity::input::Pointer<'_>>> =
@@ -433,6 +686,45 @@ impl<T: 'static> EventLoop<T> {
                     {
                         input_status = InputStatus::Unhandled
                     },
+                    // Gamepad buttons and the d-pad become device events
+                    // with SDL-style button codes instead of leaking into
+                    // the keyboard queue as `Key::Unidentified` (see the
+                    // mapping in `keycodes.rs`).
+                    Keycode::ButtonA
+                    | Keycode::ButtonB
+                    | Keycode::ButtonC
+                    | Keycode::ButtonX
+                    | Keycode::ButtonY
+                    | Keycode::ButtonZ
+                    | Keycode::ButtonL1
+                    | Keycode::ButtonL2
+                    | Keycode::ButtonR1
+                    | Keycode::ButtonR2
+                    | Keycode::ButtonThumbl
+                    | Keycode::ButtonThumbr
+                    | Keycode::ButtonStart
+                    | Keycode::ButtonSelect
+                    | Keycode::ButtonMode
+                    | Keycode::DpadUp
+                    | Keycode::DpadDown
+                    | Keycode::DpadLeft
+                    | Keycode::DpadRight => {
+                        if self.device_events_allowed() {
+                            let state = match key.action() {
+                                KeyAction::Down => event::ElementState::Pressed,
+                                _ => event::ElementState::Released,
+                            };
+                            if let Some(button) = keycodes::gamepad_abi_button(key.key_code()) {
+                                callback(
+                                    event::Event::DeviceEvent {
+                                        device_id: event::DeviceId(DeviceId(key.device_id())),
+                                        event: event::DeviceEvent::Button { button, state },
+                                    },
+                                    self.window_target(),
+                                );
+                            }
+                        }
+                    },
                     keycode => {
                         let state = match key.action() {
                             KeyAction::Down => event::ElementState::Pressed,
@@ -446,6 +738,16 @@ impl<T: 'static> EventLoop<T> {
                             &mut self.combining_accent,
                         );
 
+                        // The key character map already resolved the typed
+                        // character (dead-key combining included); surface
+                        // it as `text` like the desktop backends do.
+                        let text = match &key_char {
+                            Some(KeyMapChar::Unicode(c)) => {
+                                Some(smol_str::SmolStr::from_iter([*c]))
+                            },
+                            _ => None,
+                        };
+
                         let event = event::Event::WindowEvent {
                             window_id: window::WindowId(WindowId),
                             event: event::WindowEvent::KeyboardInput {
@@ -456,7 +758,7 @@ impl<T: 'static> EventLoop<T> {
                                     logical_key: keycodes::to_logical(key_char, keycode),
                                     location: keycodes::to_location(keycode),
                                     repeat: key.repeat_count() > 0,
-                                    text: None,
+                                    text,
                                     platform_specific: KeyEventExtra {},
                                 },
                                 is_synthetic: false,
@@ -649,6 +951,7 @@ pub struct ActiveEventLoop {
     pub(crate) app: AndroidApp,
     control_flow: Cell<ControlFlow>,
     exit: Cell<bool>,
+    device_events: Cell<DeviceEvents>,
     redraw_requester: RedrawRequester,
 }
 
@@ -669,7 +972,9 @@ impl ActiveEventLoop {
     }
 
     #[inline]
-    pub fn listen_device_events(&self, _allowed: DeviceEvents) {}
+    pub fn listen_device_events(&self, allowed: DeviceEvents) {
+        self.device_events.set(allowed);
+    }
 
     #[cfg(feature = "rwh_05")]
     #[inline]
