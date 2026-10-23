@@ -12,7 +12,7 @@ the repo is public, so anonymous HTTPS works in dev and CI alike).
 Orbital needs mouse, joystick, and gamepad events on Android and iOS. Upstream
 neither routes them (Android funnels every `MotionEvent` into touch events —
 `// TODO mouse events` is still present in `src/platform_impl/android/mod.rs`
-on upstream's active `v0.30.x` branch as of 2026-09-24 — and iOS turns every
+on upstream's active `v0.30.x` branch as of 2026-10-23 — and iOS turns every
 touch, including the indirect-pointer events mice and trackpads deliver, into
 `WindowEvent::Touch`) nor reports `KeyEvent::text` on Android. Those raw
 events cannot be reconstructed engine-side, so the gaps are closed here.
@@ -94,23 +94,25 @@ base revision contains the equivalent logic.
 
 ## Branches
 
-- `main` — the living fork. Orbital pins it by SHA (`rev = "13ed4eaa…"` in
-  Orbital's `Cargo.toml`).
+- `main` — the living fork. Orbital tracks it via `branch = "main"` in its
+  `Cargo.toml` and pins the resolved revision in `Cargo.lock`.
 - `base-05b8ff1` — pristine anchor at upstream rev `05b8ff17`. Diff every fork
   change against it: `git diff base-05b8ff1..main`.
 - (`orbital-input` was deleted remotely after `main` took over.)
 
 ## How to un-fork
 
-Re-checked against upstream `v0.30.x` on 2026-09-24 (our base is that
+Re-checked against upstream `v0.30.x` on 2026-10-23 (our base is that
 branch's tip minus one CI-only commit, `2e288202 "Disable outdated CI
-stuff"`):
+stuff"`; the branch has not moved since 2025-09-15):
 
 - [ ] Android: upstream routes mouse events (TODO still open)
 - [ ] Android: joystick/gamepad device events + button codes surfaced
 - [ ] Android: `KeyEvent::text` filled
 - [ ] iOS: indirect-pointer touches produce mouse events (or an equivalent
       upstream API exists); decide hover/wheel scope
+- [ ] Wayland pointer-constraints crash fix (`rust-windowing` 0.30.10) present
+      in the base revision
 - [ ] Refresh the check:
       `git fetch https://github.com/iced-rs/winit.git v0.30.x && git log base-05b8ff1..FETCH_HEAD`
 
@@ -120,4 +122,4 @@ dependency back to `github.com/iced-rs/winit.git`, delete this fork. The
 alternative path is contributing the two commits as PRs upstream and un-forking
 once merged.
 
-*Last reviewed: 2026-09-24.*
+*Last reviewed: 2026-10-23.*
