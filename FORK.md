@@ -22,7 +22,7 @@ before going back.
 
 ## The complete delta
 
-The entire fork is `git log base-05b8ff1..main` — three commits, and it should
+The entire fork is `git log base-05b8ff1..main` — four commits, and it should
 stay that small.
 
 ### `af2218c9` — Android: route mouse, joystick, and gamepad input events
@@ -69,6 +69,19 @@ deliberately remain absent (future work if UIKit gains the API).
 
 `.forgejo/workflows/check.yml` (host + Android + iOS `cargo check`) shadows
 upstream's `.github/workflows` on Forgejo.
+
+### Backport — Wayland pointer-constraint crash fix
+
+`rust-windowing/winit` fixed a fatal Wayland crash in 0.30.10
+([#4073](https://github.com/rust-windowing/winit/issues/4073), commit
+`6c214e7`): `set_cursor_grab` marked a grab as applied even when no pointer was
+over the surface, so a later re-apply could send `confine_pointer` while the
+previous constraint was still active. The compositor then raises
+`already_constrained` (error 1) and drops the client connection. The
+`iced-rs/winit` `v0.30.x` branch Orbital is based on never picked this up, so
+the fix is backported here (`set_cursor_grab_inner` in
+`src/platform_impl/linux/wayland/window/state.rs`). Remove it only once the
+base revision contains the equivalent logic.
 
 ## Rules for changes in this fork
 
