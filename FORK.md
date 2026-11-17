@@ -1,15 +1,18 @@
 # Why this fork exists
 
-**Orbital-Winit** is a fork of [iced-rs/winit](https://github.com/iced-rs/winit)
+The crate is published to crates.io as `ignit-winit`; the library name stays
+`winit` so consumers can use `winit = { package = "ignit-winit", version = "..." }`.
+
+**Ignit-Winit** is a fork of [iced-rs/winit](https://github.com/iced-rs/winit)
 (itself upstream `rust-windowing/winit`'s counterpart for iced), forked from rev
 `05b8ff17` ("Define `handleUrl` method outside `NSApplicationDelegate`",
-2025-09-15) — the exact revision Orbital's root `Cargo.toml` pinned from
+2025-09-15) — the exact revision Ignit's root `Cargo.toml` pinned from
 `github.com/iced-rs/winit.git` before this fork existed. Commit `7b3d60be` in
-[Orbital](https://forgejo.sakul-flee.de/SakulFlee/Orbital) repointed the
+[Ignit](https://forgejo.sakul-flee.de/SakulFlee/Ignit) repointed the
 dependency here (HTTPS because cargo's libssh cannot authenticate unattended;
 the repo is public, so anonymous HTTPS works in dev and CI alike).
 
-Orbital needs mouse, joystick, and gamepad events on Android and iOS. Upstream
+Ignit needs mouse, joystick, and gamepad events on Android and iOS. Upstream
 neither routes them (Android funnels every `MotionEvent` into touch events —
 `// TODO mouse events` is still present in `src/platform_impl/android/mod.rs`
 on upstream's active `v0.30.x` branch as of 2026-10-23 — and iOS turns every
@@ -78,7 +81,7 @@ upstream's `.github/workflows` on Forgejo.
 over the surface, so a later re-apply could send `confine_pointer` while the
 previous constraint was still active. The compositor then raises
 `already_constrained` (error 1) and drops the client connection. The
-`iced-rs/winit` `v0.30.x` branch Orbital is based on never picked this up, so
+`iced-rs/winit` `v0.30.x` branch Ignit is based on never picked this up, so
 the fix is backported here (`set_cursor_grab_inner` in
 `src/platform_impl/linux/wayland/window/state.rs`). Remove it only once the
 base revision contains the equivalent logic.
@@ -87,14 +90,14 @@ base revision contains the equivalent logic.
 
 - **Dumb routing only.** This fork reports platform events; it must never grow
   engine/game semantics (input mappings, camera logic, UI behavior). All
-  translation into actions lives in Orbital (`Crates/orbital_input`,
+  translation into actions lives in Ignit (`Crates/orbital_input`,
   `Crates/orbital_app`).
 - Keep the delta rebases-clean: every fork commit should be a routing fix or
   feature that could plausibly be contributed upstream.
 
 ## Branches
 
-- `main` — the living fork. Orbital tracks it via `branch = "main"` in its
+- `main` — the living fork. Ignit tracks it via `branch = "main"` in its
   `Cargo.toml` and pins the resolved revision in `Cargo.lock`.
 - `base-05b8ff1` — pristine anchor at upstream rev `05b8ff17`. Diff every fork
   change against it: `git diff base-05b8ff1..main`.
@@ -117,7 +120,7 @@ stuff"`; the branch has not moved since 2025-09-15):
       `git fetch https://github.com/iced-rs/winit.git v0.30.x && git log base-05b8ff1..FETCH_HEAD`
 
 When the boxes tick: rebase the fork's commits onto the upstream tip (they
-should shrink to nothing or trivial conflicts), repoint Orbital's `winit` git
+should shrink to nothing or trivial conflicts), repoint Ignit's `winit` git
 dependency back to `github.com/iced-rs/winit.git`, delete this fork. The
 alternative path is contributing the two commits as PRs upstream and un-forking
 once merged.
