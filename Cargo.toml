@@ -150,7 +150,7 @@ features = [
 ]
 
 [target.'cfg(target_os = "macos")'.dependencies.objc2-app-kit]
-version = "0.2.2"
+version = "0.3.0"
 features = [
     "NSAppearance",
     "NSApplication",
