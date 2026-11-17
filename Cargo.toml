@@ -195,7 +195,7 @@ features = [
 ]
 
 [target.'cfg(target_os = "ios")'.dependencies.objc2-ui-kit]
-version = "0.2.2"
+version = "0.3.0"
 features = [
     "UIApplication",
     "UIDevice",
