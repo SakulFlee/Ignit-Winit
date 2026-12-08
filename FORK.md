@@ -74,8 +74,10 @@ deliberately remain absent (future work if UIKit gains the API).
 
 ### CI and dependency automation
 
-`.gitlab-ci.yml` runs host, Android, and iOS `cargo check` on GitLab.
-`renovate.json` keeps the fork's dependency updates separate from upstream.
+`.gitlab-ci.yml` runs host, Android, and iOS `cargo check` on GitLab, verifies
+the crate package on merge requests and tags, and publishes releases to
+crates.io from `v*` tags. `renovate.json` keeps the fork's dependency updates
+separate from upstream.
 
 ### Packaging
 
@@ -95,6 +97,30 @@ and publishes the version as `<upstream>-ignit.<n>`.
 - `main` — the living fork, published to crates.io from the merge commit.
 - `base-0.30.13` — pristine anchor at upstream tag `v0.30.13`. Diff every fork
   change against it: `git diff base-0.30.13..main`.
+
+## Releasing
+
+Publishing is automated by `.ci/publish-crate.sh`:
+
+1. Set `version` in `Cargo.toml` to `<upstream>-ignit.<n>` and commit it.
+2. Tag the commit `v<version>` (for example `v0.30.13-ignit.1`) and push the
+   tag.
+3. The tag pipeline dry-runs the package, then publishes with the protected
+   `CARGO_REGISTRY_TOKEN` variable. Re-running a failed pipeline is safe:
+   versions already on crates.io are skipped.
+
+The pipeline refuses to publish unless the tag is exactly `v<Cargo.toml
+version>` and the checkout is at that tag.
+
+Project setup, done once in **Settings → CI/CD → Variables** and **Settings →
+Repository → Protected tags**:
+
+- add `CARGO_REGISTRY_TOKEN` as a **protected** and **masked** variable with
+  the crates.io token that owns `ignit-winit`;
+- protect the `v*` tag pattern so tag pipelines can read the variable.
+
+`cargo publish --dry-run` locally performs the same packaging check without
+touching crates.io.
 
 ## How to un-fork
 

@@ -1,8 +1,30 @@
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+    - if: $CI_PIPELINE_SOURCE == "web"
+
 stages:
   - check
+  - verify
+  - publish
+
+variables:
+  CARGO_TERM_COLOR: always
+  CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
 
 default:
   image: rust:1.100
+  cache:
+    key:
+      files:
+        - Cargo.toml
+    paths:
+      - .cargo/registry/index
+      - .cargo/registry/cache
+      - .cargo/git/db
 
 check:
   stage: check
@@ -12,3 +34,31 @@ check:
     - rustup target add aarch64-linux-android aarch64-apple-ios
     - cargo check --lib --target aarch64-linux-android --features android-native-activity
     - cargo check --lib --target aarch64-apple-ios
+
+# Package and verify the crate without publishing. Runs on merge requests and
+# tag pipelines so a packaging problem is caught before a release tag.
+publish:verify:
+  stage: verify
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+    - if: $CI_PIPELINE_SOURCE == "web"
+  script:
+    - bash .ci/publish-crate.sh
+
+# Publishing is permanent. It only runs on protected v* tags with the
+# protected CARGO_REGISTRY_TOKEN variable, and never concurrently. A failed or
+# rate-limited run resumes by skipping versions that already exist on
+# crates.io.
+publish:crates:
+  stage: publish
+  timeout: 30m
+  interruptible: false
+  resource_group: crates-io
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+  needs:
+    - job: check
+    - job: publish:verify
+  script:
+    - DRY_RUN=0 bash .ci/publish-crate.sh
