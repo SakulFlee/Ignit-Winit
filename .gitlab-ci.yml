@@ -1,0 +1,14 @@
+stages:
+  - check
+
+default:
+  image: rust:1.100
+
+check:
+  stage: check
+  script:
+    - cargo check
+    - cargo test --no-fail-fast
+    - rustup target add aarch64-linux-android aarch64-apple-ios
+    - cargo check --lib --target aarch64-linux-android --features android-native-activity
+    - cargo check --lib --target aarch64-apple-ios

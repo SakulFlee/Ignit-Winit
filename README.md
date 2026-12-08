@@ -1,5 +1,9 @@
 # winit - Cross-platform window creation and management in Rust
 
+> This is the Ignit fork, published as [`ignit-winit`](https://crates.io/crates/ignit-winit).
+> The library name stays `winit`; see [FORK.md](FORK.md) for why the fork exists
+> and which platform patches it carries.
+
 [![Crates.io](https://img.shields.io/crates/v/winit.svg)](https://crates.io/crates/winit)
 [![Docs.rs](https://docs.rs/winit/badge.svg)](https://docs.rs/winit)
 [![Master Docs](https://img.shields.io/github/actions/workflow/status/rust-windowing/winit/docs.yml?branch=master&label=master%20docs
@@ -8,7 +12,7 @@
 
 ```toml
 [dependencies]
-winit = "0.30.8"
+winit = { package = "ignit-winit", version = "0.30.13-ignit.1" }
 ```
 
 ## [Documentation](https://docs.rs/winit)
@@ -32,6 +36,10 @@ produced by the window.
 Winit is designed to be a low-level brick in a hierarchy of libraries. Consequently, in order to
 show something on the window you need to use the platform-specific getters provided by winit, or
 another library.
+
+## CONTRIBUTING
+
+For contributing guidelines see [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## MSRV Policy
 

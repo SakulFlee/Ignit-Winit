@@ -7,7 +7,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use android_activity::input::{
-    Axis, InputEvent, KeyAction, KeyMapChar, Keycode, MotionAction, ToolType,
+    Axis, InputEvent, KeyAction, Keycode, MotionAction, ToolType,
 };
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
@@ -738,14 +738,11 @@ impl<T: 'static> EventLoop<T> {
                             &mut self.combining_accent,
                         );
 
-                        // The key character map already resolved the typed
-                        // character (dead-key combining included); surface
-                        // it as `text` like the desktop backends do.
-                        let text = match &key_char {
-                            Some(KeyMapChar::Unicode(c)) => {
-                                Some(smol_str::SmolStr::from_iter([*c]))
-                            },
-                            _ => None,
+                        let logical_key = keycodes::to_logical(key_char, keycode);
+                        let text = if state == event::ElementState::Pressed {
+                            logical_key.to_text().map(smol_str::SmolStr::new)
+                        } else {
+                            None
                         };
 
                         let event = event::Event::WindowEvent {
@@ -755,7 +752,7 @@ impl<T: 'static> EventLoop<T> {
                                 event: event::KeyEvent {
                                     state,
                                     physical_key: keycodes::to_physical_key(keycode),
-                                    logical_key: keycodes::to_logical(key_char, keycode),
+                                    logical_key,
                                     location: keycodes::to_location(keycode),
                                     repeat: key.repeat_count() > 0,
                                     text,

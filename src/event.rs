@@ -103,21 +103,6 @@ pub enum Event<T: 'static> {
     ///
     /// [`ApplicationHandler::memory_warning`]: crate::application::ApplicationHandler::memory_warning
     MemoryWarning,
-
-    /// Emitted when the event loop receives an event that only occurs on some specific platform.
-    PlatformSpecific(PlatformSpecific),
-}
-
-/// Describes an event from some specific platform.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlatformSpecific {
-    MacOS(MacOS),
-}
-
-/// Describes an event that only happens in `MacOS`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MacOS {
-    ReceivedUrl(String),
 }
 
 impl<T> Event<T> {
@@ -134,7 +119,6 @@ impl<T> Event<T> {
             Suspended => Ok(Suspended),
             Resumed => Ok(Resumed),
             MemoryWarning => Ok(MemoryWarning),
-            PlatformSpecific(event) => Ok(PlatformSpecific(event)),
         }
     }
 }
@@ -637,7 +621,7 @@ pub struct KeyEvent {
     ///
     /// # Example
     ///
-    /// In games, you often want to ignore repated key events - this can be
+    /// In games, you often want to ignore repeated key events - this can be
     /// done by ignoring events where this property is set.
     ///
     /// ```
@@ -1168,7 +1152,7 @@ mod tests {
     #[test]
     fn ensure_attrs_do_not_panic() {
         foreach_event!(|event: event::Event<()>| {
-            let _ = format!("{:?}", event);
+            let _ = format!("{event:?}");
         });
         let _ = event::StartCause::Init.clone();
 
